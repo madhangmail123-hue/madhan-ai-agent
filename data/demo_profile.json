@@ -1,0 +1,10 @@
+{
+  "full_name": "Demo Student",
+  "email": "demo.student@example.com",
+  "degree": "BTech",
+  "skills": [
+    "Python",
+    "Java",
+    "Web Development"
+  ]
+}
