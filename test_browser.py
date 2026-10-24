@@ -1,29 +1,54 @@
+
+from pathlib import Path
+
+import pytest
 from playwright.sync_api import sync_playwright
 
+PRACTICE_URL = "http://127.0.0.1:8010/practice_form.html"
+SCREENSHOT_PATH = Path("data") / "first_browser_test.png"
 
-def main():
+
+def test_browser_opens_practice_website():
+    SCREENSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
+        browser = p.chromium.launch(headless=True)
 
-        page = browser.new_page()
-        page.goto(
-            "https://example.com",
-            wait_until="domcontentloaded"
-        )
+        try:
+            page = browser.new_page()
 
-        print("Browser opened successfully!")
-        print("Page title:", page.title())
-        print("Main heading:", page.locator("h1").inner_text())
+            response = page.goto(
+                PRACTICE_URL,
+                wait_until="domcontentloaded",
+                timeout=15000,
+            )
 
-        page.screenshot(
-            path="first_browser_test.png",
-            full_page=True
-        )
+            assert response is not None, "Website did not return a response."
+            assert response.status == 200, (
+                f"Website returned HTTP {response.status}"
+            )
 
-        input("Press Enter to close the browser...")
+            assert page.title(), "Page title is empty."
+            assert page.locator("h1").count() > 0, (
+                "Main heading (h1) was not found."
+            )
 
-        browser.close()
+            heading = page.locator("h1").first.inner_text()
+
+            page.screenshot(
+                path=str(SCREENSHOT_PATH),
+                full_page=True,
+            )
+
+            print("\nBrowser opened successfully!")
+            print("Page title:", page.title())
+            print("Main heading:", heading)
+            print("Screenshot saved to:", SCREENSHOT_PATH.resolve())
+            print("Form was NOT submitted.")
+
+        finally:
+            browser.close()
 
 
 if __name__ == "__main__":
-    main()
+    pytest.main([__file__, "-v", "-s"])

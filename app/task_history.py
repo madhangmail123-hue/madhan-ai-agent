@@ -15,6 +15,7 @@ def log_event(
     message: str,
     details: dict | None = None,
 ) -> Path:
+    """Save one task event to the JSONL history file."""
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -38,3 +39,48 @@ def log_event(
         )
 
     return HISTORY_PATH
+
+
+def read_history(limit: int = 20) -> list[dict]:
+    """Read the latest task events, newest first."""
+
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+
+    if not HISTORY_PATH.exists():
+        return []
+
+    with open(
+        HISTORY_PATH,
+        "r",
+        encoding="utf-8",
+    ) as file:
+        lines = file.readlines()
+
+    events = []
+
+    for line in lines[-limit:]:
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+
+    return list(reversed(events))
+
+
+if __name__ == "__main__":
+    saved_path = log_event(
+        task_id="history-test-001",
+        status="SUCCESS",
+        message="Task history test completed.",
+        details={
+            "task": "Task history test",
+            "browser_execution_performed": False,
+            "submission_performed": False,
+        },
+    )
+
+    print("Event saved successfully.")
+    print("History file:", saved_path)
+    print("Latest events:")
+    print(json.dumps(read_history(), indent=2))

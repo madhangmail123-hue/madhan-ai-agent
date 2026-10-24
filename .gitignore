@@ -2,3 +2,27 @@
 .venv/
 __pycache__/
 *.log
+# Python environment and cache
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Logs and generated task history
+*.log
+data/task_history.jsonl
+
+# Generated screenshots
+data/screenshots/
+data/first_browser_test.png
+data/executor_test.png
+
+# Temporary backup and debug files
+api_step8_backup_step13.py
+api_step8_before_executor.py
+api_step8_before_executor_integration.py
+api_step8_before_integration.py
+api_step8_checkpoint_step13.py
+debug_playwright.py
