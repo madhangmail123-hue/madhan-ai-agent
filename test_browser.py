@@ -1,11 +1,10 @@
-
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import sync_playwright
 
 PRACTICE_URL = "http://127.0.0.1:8010/practice_form.html"
-SCREENSHOT_PATH = Path("data") / "first_browser_test.png"
+SCREENSHOT_PATH = Path(__file__).resolve().parent / "data" / "first_browser_test.png"
 
 
 def test_browser_opens_practice_website():
@@ -37,13 +36,15 @@ def test_browser_opens_practice_website():
 
             page.screenshot(
                 path=str(SCREENSHOT_PATH),
-                full_page=True,
+                full_page=False,
+                animations="disabled",
+                timeout=10000,
             )
 
             print("\nBrowser opened successfully!")
             print("Page title:", page.title())
             print("Main heading:", heading)
-            print("Screenshot saved to:", SCREENSHOT_PATH.resolve())
+            print("Screenshot saved to:", SCREENSHOT_PATH)
             print("Form was NOT submitted.")
 
         finally:

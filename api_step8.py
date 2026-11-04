@@ -1,6 +1,7 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
+
 import asyncio
 import logging
 import re
@@ -14,7 +15,6 @@ from pydantic import BaseModel, Field, field_validator
 from instruction_parser import parse_instruction
 from app.task_history import log_event, read_history
 
-
 from dynamic_form import (
     field_matches_alias,
     make_field_selector,
@@ -22,9 +22,6 @@ from dynamic_form import (
     map_profile_to_fields,
     fill_mapped_fields,
 )
-
-from app.browser_executor import execute_local_form
-
 
 
 # --------------------------------------------------
@@ -49,13 +46,13 @@ if sys.platform == "win32":
 # FASTAPI APPLICATION
 # --------------------------------------------------
 
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.8.0"
 
 app = FastAPI(
     title="Madhan AI Agent",
     description=(
         "Task planning, restricted local browser execution, "
-        "form verification, and task history"
+        "dynamic form filling, verification, and task history"
     ),
     version=APP_VERSION,
 )
@@ -70,6 +67,12 @@ ALLOWED_URL = "http://127.0.0.1:8010/practice_form.html"
 ALLOWED_HOST = "127.0.0.1"
 ALLOWED_PORT = 8010
 ALLOWED_PATH = "/practice_form.html"
+
+ALLOWED_COURSES = {
+    "python",
+    "java",
+    "web-development",
+}
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SCREENSHOT_DIR = PROJECT_DIR / "data" / "screenshots"
@@ -127,8 +130,16 @@ class TaskRequest(BaseModel):
     @classmethod
     def reject_whitespace_only(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("This field cannot be empty or whitespace.")
+            raise ValueError(
+                "This field cannot be empty or whitespace."
+            )
+
         return value
+
+    @field_validator("course")
+    @classmethod
+    def normalize_course(cls, value: str) -> str:
+        return value.strip().lower()
 
 
 # --------------------------------------------------
@@ -136,10 +147,16 @@ class TaskRequest(BaseModel):
 # --------------------------------------------------
 
 def validate_request(request: TaskRequest) -> str:
-    """Validate inputs and allow only the local practice URL."""
+    """
+    Validate the request before browser execution.
+
+    Only the configured local practice URL and supported
+    courses are accepted.
+    """
 
     instruction = request.instruction.strip()
 
+    # Validate the requested URL.
     try:
         parsed = urlsplit(request.url.strip())
 
@@ -166,12 +183,28 @@ def validate_request(request: TaskRequest) -> str:
             },
         )
 
+    # Validate email format.
     email = request.email.strip()
 
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    if not re.fullmatch(
+        r"[^@\s]+@[^@\s]+\.[^@\s]+",
+        email,
+    ):
         raise HTTPException(
             status_code=400,
             detail="Please provide a valid email address.",
+        )
+
+    # Validate the course before launching the browser.
+    course = request.course.strip().lower()
+
+    if course not in ALLOWED_COURSES:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Unsupported course.",
+                "allowed_courses": sorted(ALLOWED_COURSES),
+            },
         )
 
     return instruction
@@ -195,8 +228,11 @@ def record_event(
             message=message,
             details=details,
         )
+
     except Exception:
-        logger.exception("Failed to record task history.")
+        logger.exception(
+            "Failed to record task history."
+        )
 
 
 # --------------------------------------------------
@@ -207,6 +243,7 @@ def find_field_by_selector(fields, selector):
     for field in fields:
         if make_field_selector(field) == selector:
             return field
+
     return None
 
 
@@ -250,7 +287,10 @@ def parse_or_reject(instruction: str, task_id: str):
 
         raise HTTPException(
             status_code=400,
-            detail="Unsupported instruction. Try asking to fill a form.",
+            detail=(
+                "Unsupported instruction. "
+                "Try asking to fill a form."
+            ),
         ) from exc
 
 
@@ -292,7 +332,10 @@ def create_plan(request: TaskRequest):
     instruction = validate_request(request)
     task_id = str(uuid4())
 
-    parsed_result = parse_or_reject(instruction, task_id)
+    parsed_result = parse_or_reject(
+        instruction,
+        task_id,
+    )
 
     record_event(
         task_id=task_id,
@@ -328,29 +371,42 @@ async def execute_demo(request: TaskRequest):
     """
     Fill and verify the local practice form.
 
-    No form submission is performed by this endpoint.
+    The agent does not click submit buttons or submit forms.
+    The result is returned for user review.
     """
 
+    # All input validation occurs before browser execution.
     instruction = validate_request(request)
+
     task_id = str(uuid4())
 
-    parsed_result = parse_or_reject(instruction, task_id)
+    parsed_result = parse_or_reject(
+        instruction,
+        task_id,
+    )
 
+    # Normalize profile values.
     profile = {
         "full_name": request.full_name.strip(),
         "email": request.email.strip(),
         "skills": request.skills.strip(),
-        "course": request.course.strip(),
+        "course": request.course.strip().lower(),
     }
 
-    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    SCREENSHOT_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     screenshot_path = SCREENSHOT_DIR / f"{task_id}.png"
+
     browser_execution_started = False
 
     try:
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(headless=True)
+            browser = await playwright.chromium.launch(
+                headless=True
+            )
 
             try:
                 # Isolate browser state for every task.
@@ -359,27 +415,51 @@ async def execute_demo(request: TaskRequest):
                     service_workers="block",
                 )
 
-                # Permit only the local practice page and its local
-                # resources. Block unexpected external requests.
+                # Allow only the configured practice page.
+                # Unexpected external requests are blocked.
                 async def guard_route(route):
-                    target = urlsplit(route.request.url)
+                    try:
+                        target = urlsplit(route.request.url)
 
-                    allowed = (
-                        target.scheme in {"http", "https"}
-                        and target.hostname == ALLOWED_HOST
-                        and target.port == ALLOWED_PORT
-                    )
+                        allowed = (
+                            target.scheme == "http"
+                            and target.hostname == ALLOWED_HOST
+                            and target.port == ALLOWED_PORT
+                            and target.path == ALLOWED_PATH
+                            and target.username is None
+                            and target.password is None
+                            and target.query == ""
+                            and target.fragment == ""
+                        )
+
+                    except ValueError:
+                        allowed = False
 
                     if allowed:
                         await route.continue_()
                     else:
                         await route.abort()
 
-                await context.route("**/*", guard_route)
+                await context.route(
+                    "**/*",
+                    guard_route,
+                )
 
                 page = await context.new_page()
+
+                # Close any unexpected additional pages.
+                async def guard_new_page(new_page):
+                    if new_page is not page:
+                        await new_page.close()
+
+                context.on(
+                    "page",
+                    guard_new_page,
+                )
+
                 browser_execution_started = True
 
+                # Open only the approved practice page.
                 response = await page.goto(
                     ALLOWED_URL,
                     wait_until="domcontentloaded",
@@ -391,27 +471,37 @@ async def execute_demo(request: TaskRequest):
                         "The practice website could not be loaded."
                     )
 
-                # Check final URL in case navigation redirected.
+                # Verify the final URL after navigation.
                 final_url = urlsplit(page.url)
 
-                if not (
-                    final_url.scheme == "http"
-                    and final_url.hostname == ALLOWED_HOST
-                    and final_url.port == ALLOWED_PORT
-                    and final_url.path == ALLOWED_PATH
-                    and not final_url.query
-                    and not final_url.fragment
-                ):
-                    raise RuntimeError(
-                        "Unexpected navigation detected; execution stopped."
+                try:
+                    final_url_allowed = (
+                        final_url.scheme == "http"
+                        and final_url.hostname == ALLOWED_HOST
+                        and final_url.port == ALLOWED_PORT
+                        and final_url.path == ALLOWED_PATH
+                        and final_url.username is None
+                        and final_url.password is None
+                        and final_url.query == ""
+                        and final_url.fragment == ""
                     )
 
-                # Detect form fields.
+                except ValueError:
+                    final_url_allowed = False
+
+                if not final_url_allowed:
+                    raise RuntimeError(
+                        "Unexpected navigation detected; "
+                        "execution stopped."
+                    )
+
+                # Detect visible, enabled form fields.
                 detected_fields = await detect_form_fields(page)
 
                 if not detected_fields:
                     raise RuntimeError(
-                        "No visible, enabled form fields were detected."
+                        "No visible, enabled form fields "
+                        "were detected."
                     )
 
                 # Map profile values to detected fields.
@@ -422,9 +512,11 @@ async def execute_demo(request: TaskRequest):
 
                 if not mapping:
                     raise RuntimeError(
-                        "No supported form fields matched the profile."
+                        "No supported form fields "
+                        "matched the profile."
                     )
 
+                # Fill mapped fields only.
                 # Never click buttons or submit forms.
                 field_verification = await fill_mapped_fields(
                     page,
@@ -443,7 +535,8 @@ async def execute_demo(request: TaskRequest):
 
                     if await locator.count() != 1:
                         raise RuntimeError(
-                            "Expected exactly one element for a mapped field."
+                            "Expected exactly one element "
+                            "for a mapped field."
                         )
 
                     if not await locator.is_visible():
@@ -463,21 +556,36 @@ async def execute_demo(request: TaskRequest):
 
                     if matching_field is None:
                         raise RuntimeError(
-                            "Mapped field metadata could not be verified."
+                            "Mapped field metadata "
+                            "could not be verified."
                         )
 
-                    profile_key = identify_profile_key(matching_field)
+                    profile_key = identify_profile_key(
+                        matching_field
+                    )
 
                     actual_value = await locator.input_value()
+
                     actual_by_selector[selector] = actual_value
 
                     fill_passed = bool(
-                        field_verification.get(selector, False)
+                        field_verification.get(
+                            selector,
+                            False,
+                        )
                     )
-                    value_passed = actual_value == expected_value
 
-                    selector_passed = fill_passed and value_passed
-                    selector_verification[selector] = selector_passed
+                    value_passed = (
+                        actual_value == expected_value
+                    )
+
+                    selector_passed = (
+                        fill_passed and value_passed
+                    )
+
+                    selector_verification[selector] = (
+                        selector_passed
+                    )
 
                     field_mapping_details[selector] = {
                         "profile_key": profile_key,
@@ -490,12 +598,18 @@ async def execute_demo(request: TaskRequest):
 
                     if profile_key is not None:
                         actual_values[profile_key] = actual_value
-                        verification[profile_key] = selector_passed
+                        verification[profile_key] = (
+                            selector_passed
+                        )
 
+                # Identify fields that were not verified.
                 missing_profile_fields = [
                     key
                     for key in profile
-                    if key not in actual_values or key not in verification
+                    if (
+                        key not in actual_values
+                        or key not in verification
+                    )
                 ]
 
                 failed_profile_fields = [
@@ -542,9 +656,9 @@ async def execute_demo(request: TaskRequest):
                     "submission_performed": False,
                     "screenshot": str(screenshot_path),
                     "message": (
-                        "All supplied profile fields were filled and "
-                        "verified. Review the result; the form has not "
-                        "been submitted."
+                        "All supplied profile fields were filled "
+                        "and verified. Review the result; the form "
+                        "has not been submitted."
                         if passed
                         else (
                             "Verification failed. Review the field "
@@ -554,7 +668,7 @@ async def execute_demo(request: TaskRequest):
                     ),
                 }
 
-                # Do not save profile values in task history.
+                # Do not store profile values in task history.
                 record_event(
                     task_id=task_id,
                     status=result_status,
@@ -562,8 +676,12 @@ async def execute_demo(request: TaskRequest):
                     details={
                         "mapped_field_count": len(mapping),
                         "verification": verification,
-                        "missing_profile_fields": missing_profile_fields,
-                        "failed_profile_fields": failed_profile_fields,
+                        "missing_profile_fields": (
+                            missing_profile_fields
+                        ),
+                        "failed_profile_fields": (
+                            failed_profile_fields
+                        ),
                         "browser_execution_performed": True,
                         "submission_performed": False,
                         "screenshot": str(screenshot_path),
@@ -589,7 +707,9 @@ async def execute_demo(request: TaskRequest):
             status="FAILED",
             message="Dynamic form execution failed.",
             details={
-                "browser_execution_performed": browser_execution_started,
+                "browser_execution_performed": (
+                    browser_execution_started
+                ),
                 "submission_performed": False,
             },
         )

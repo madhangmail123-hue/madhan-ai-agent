@@ -66,6 +66,12 @@ def test_unauthorized_url():
         "http://127.0.0.1:8003/docs",
         "not-a-valid-url",
         "http://127.0.0.1:8010/practice_form.html/",
+        "http://127.0.0.1:8011/practice_form.html",
+        "http://user:pass@127.0.0.1:8010/practice_form.html",
+        "http://127.0.0.1:8010/practice_form.html?next=example",
+        "http://127.0.0.1:8010/practice_form.html#section",
+        "http://127.0.0.1.evil.example:8010/practice_form.html",
+        "http://localhost:8010/practice_form.html",
     ]
 
     for unauthorized_url in unauthorized_urls:
@@ -95,25 +101,25 @@ def test_unauthorized_url():
             f"{result}"
         )
 
-        print(f"PASS: Unauthorized URL rejected: {unauthorized_url}")
-
-    print("PASS: All 4 unauthorized URL checks")
-
-
+    print(
+        f"PASS: All {len(unauthorized_urls)} "
+        "unauthorized URL checks"
+    )
 def test_unsupported_instruction():
     payload = {
         **VALID_PAYLOAD,
-        "instruction": "Delete all files from the computer.",
+        "instruction": "Tell me a joke.",
     }
 
     response = requests.post(
-        f"{BASE_URL}/execute",
+        f"{BASE_URL}/plan",
         json=payload,
         timeout=15,
     )
 
     assert response.status_code == 400, response.text
-    assert "Unsupported instruction" in response.text
+    assert "Unsupported instruction" in response.json()["detail"]
+
     print("PASS: Unsupported instruction rejected")
 
 
@@ -127,8 +133,8 @@ def test_missing_required_field():
         timeout=15,
     )
 
-    # FastAPI/Pydantic should reject a missing required field.
     assert response.status_code == 422, response.text
+
     print("PASS: Missing required field rejected")
 
 
@@ -136,7 +142,7 @@ def test_task_history():
     response = requests.get(
         f"{BASE_URL}/history",
         params={"limit": 20},
-        timeout=10,
+        timeout=15,
     )
 
     assert response.status_code == 200, response.text
@@ -145,37 +151,7 @@ def test_task_history():
 
     assert "count" in result
     assert "events" in result
-    assert isinstance(result["events"], list)
+    assert result["count"] == len(result["events"])
+    assert result["count"] <= 20
+
     print("PASS: Task history endpoint")
-
-
-if __name__ == "__main__":
-    tests = [
-        test_health,
-        test_valid_form_execution,
-        test_unauthorized_url,
-        test_unsupported_instruction,
-        test_missing_required_field,
-        test_task_history,
-    ]
-
-    failed = []
-
-    for test in tests:
-        try:
-            test()
-        except Exception as error:
-            failed.append((test.__name__, str(error)))
-            print(f"FAIL: {test.__name__}: {error}")
-
-    print("\n--- TEST SUMMARY ---")
-    print(f"Passed: {len(tests) - len(failed)}")
-    print(f"Failed: {len(failed)}")
-
-    if failed:
-        for name, error in failed:
-            print(f"{name}: {error}")
-
-        raise SystemExit(1)
-
-    print("All integration tests passed!")
